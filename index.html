@@ -42,7 +42,7 @@ body{
   gap:1.5rem;padding:1.5rem 1.25rem 2rem;text-align:center;
 }
 h1{font-weight:400;font-size:1.1rem;margin:0;color:var(--muted);letter-spacing:.02em}
-.stage{position:relative;width:min(72vw,46vh,420px);aspect-ratio:1;display:grid;place-items:center}
+.stage{position:relative;width:min(72vw,320px);aspect-ratio:1;display:grid;place-items:center}
 .ring{position:absolute;inset:0;border-radius:50%;border:1.5px solid var(--ring)}
 .orb{position:absolute;inset:0;border-radius:50%;background:var(--orb);opacity:.9;transform:scale(.55);will-change:transform;transition:background-color .6s}
 .orb.hold{background:var(--orb-hold)}
@@ -83,17 +83,22 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
 .hist{list-style:none;margin:0 0 .6rem;padding:0;color:var(--muted);font-size:.85rem;display:flex;flex-direction:column;gap:.35rem}
 .hist li{display:flex;justify-content:space-between;gap:.5rem}
 .empty{color:var(--muted);font-size:.85rem;margin:.4rem 0}
+.stage-label{font-family:system-ui,sans-serif;font-size:clamp(1.8rem,7vw,2.8rem);font-weight:700;min-height:1.3em;color:var(--text)}
+#previewStatus{font-family:system-ui,sans-serif;font-size:1.25rem;color:var(--text);text-align:center}
+.audio-options{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;justify-content:center}
+.audio-options select{font:inherit;background:var(--chip);color:var(--text);padding:.6rem;border:1px solid var(--ring);border-radius:10px;max-width:100%}
 </style>
 </head>
 <body>
-<h1>Breathing timer</h1>
+<h1>Breathing timer · English voice · v4</h1>
+<div class="stage-label" id="label">READY</div>
 
 <div class="stage" role="timer" aria-live="off">
   <div class="ring"></div>
   <div class="orb" id="orb"></div>
   <div class="readout">
     <div class="count" id="count">&nbsp;</div>
-    <div class="label" id="label">Ready</div>
+
   </div>
 </div>
 
@@ -134,6 +139,12 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   </details>
 
   <button class="toggle" id="sound" aria-pressed="false">Sound off</button>
+  <label class="audio-options">Audio cues
+    <select id="audioMode"><option value="both">English voice + tones</option><option value="voice">English voice only</option><option value="tones">Tones only</option></select>
+  </label>
+  <div id="audioStatus" class="empty" role="status"></div>
+  <button class="toggle" id="preview">Preview sounds</button>
+  <div id="previewStatus" class="empty" aria-live="polite"></div>
 </div>
 
 <script>
@@ -159,28 +170,6 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   function total(){ return (S.in+S.hold+S.out+S.rest)*S.rounds; }
   function save(){ try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} }
 
-  function note(f0,f1,at,dur,type,vol){
-    var o=ac.createOscillator(), g=ac.createGain(), t=ac.currentTime+at;
-    o.type=type; o.connect(g); g.connect(ac.destination);
-    o.frequency.setValueAtTime(f0,t);
-    if(f1!==f0) o.frequency.linearRampToValueAtTime(f1,t+dur);
-    g.gain.setValueAtTime(0.0001,t);
-    g.gain.linearRampToValueAtTime(vol,t+0.06);
-    g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-    o.start(t); o.stop(t+dur+0.05);
-  }
-  function tone(kind){
-    if(!sound) return;
-    try{
-      ac=ac||new (window.AudioContext||window.webkitAudioContext)();
-      if(ac.state==='suspended') ac.resume();
-      if(kind==='in') note(330,560,0,0.7,'sine',0.16);
-      else if(kind==='hold'){ note(500,500,0,0.18,'triangle',0.12); note(500,500,0.26,0.18,'triangle',0.12); }
-      else if(kind==='out') note(540,260,0,1.0,'sine',0.16);
-      else if(kind==='rest') note(220,220,0,0.9,'sine',0.12);
-      else if(kind==='done'){ note(392,392,0,0.5,'sine',0.14); note(523,523,0.3,0.5,'sine',0.14); note(659,659,0.6,0.9,'sine',0.14); }
-    }catch(e){}
-  }
   var wl=null;
   function keepAwake(on){
     try{
@@ -188,41 +177,125 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
       else if(!on&&wl){ wl.release(); wl=null; }
     }catch(e){}
   }
-  var cur=null;
+  var voices=[], previewTimers=[];
+  var audioMode=document.getElementById('audioMode');
+  var audioStatus=document.getElementById('audioStatus');
+  var spoken={in:'Breathe in',hold:'Hold',out:'Breathe out',rest:'Rest',done:'Session complete'};
+  var stageWords={in:'BREATHE IN ↑',hold:'HOLD —',out:'BREATHE OUT ↓',rest:'REST'};
+  function speakCue(kind){
+    if(audioMode.value==='tones') return;
+    if(!('speechSynthesis' in window)){
+      audioStatus.textContent='English voice is unavailable in this browser. Choose tones only.';return;
+    }
+    window.speechSynthesis.cancel();
+    var utterance=new SpeechSynthesisUtterance(spoken[kind]);
+    utterance.lang='en-US';utterance.rate=0.9;utterance.volume=1;
+    var available=window.speechSynthesis.getVoices();
+    var english=available.filter(function(v){return /^en[-_]/i.test(v.lang);});
+    utterance.voice=english.find(function(v){return v.localService;})||english[0]||null;
+    utterance.onerror=function(e){if(e.error!=='canceled'&&e.error!=='interrupted') audioStatus.textContent='Voice could not play. Try tones only or check your device’s English voice.';};
+    window.speechSynthesis.speak(utterance);
+  }
+  audioMode.addEventListener('change',function(){
+    cancelPreview(); audioStatus.textContent='';
+    if(running) startSound(PH[idx].k,PH[idx].s,elapsed/1000);
+  });
+  try {
+    var pref=localStorage.getItem('breathing-timer-audio-mode');
+    if(['both','tones','voice'].indexOf(pref)>=0) audioMode.value=pref;
+  } catch(err){}
+  audioMode.addEventListener('change',function(){
+    try { localStorage.setItem('breathing-timer-audio-mode',audioMode.value); } catch(err){}
+  });
+  var previewBtn=document.getElementById('preview');
+  var previewStatus=document.getElementById('previewStatus');
+  function audioReady(){
+    ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    if(ac.state==='suspended') ac.resume().catch(function(){});
+  }
+  function note(f0,f1,at,dur,type,vol){
+    var o=ac.createOscillator(), g=ac.createGain(), t=ac.currentTime+at;
+    var fade=Math.min(0.12,dur/4);
+    o.type=type; o.connect(g); g.connect(ac.destination);
+    o.frequency.setValueAtTime(f0,t);
+    o.frequency.linearRampToValueAtTime(f1,t+dur);
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(vol,t+fade);
+    g.gain.setValueAtTime(vol,t+dur-fade);
+    g.gain.linearRampToValueAtTime(0,t+dur);
+    var voice={o:o,g:g}; voices.push(voice);
+    o.onended=function(){
+      o.disconnect(); g.disconnect();
+      var i=voices.indexOf(voice); if(i>=0) voices.splice(i,1);
+    };
+    o.start(t); o.stop(t+dur+0.02);
+  }
   function stopSound(){
-    if(!cur) return;
-    try{
-      var t=ac.currentTime, c=cur; cur=null;
-      c.g.gain.cancelScheduledValues(t);
-      c.g.gain.setTargetAtTime(0.0001,t,0.04);
-      c.o.forEach(function(x){ x.stop(t+0.3); });
-    }catch(e){}
+    if('speechSynthesis' in window) window.speechSynthesis.cancel();
+    if(!ac) return;
+    var t=ac.currentTime;
+    voices.slice().forEach(function(v){
+      try{
+        v.g.gain.cancelAndHoldAtTime(t);
+      }catch(e){
+        v.g.gain.cancelScheduledValues(t);
+        v.g.gain.setValueAtTime(v.g.gain.value,t);
+      }
+      v.g.gain.linearRampToValueAtTime(0,t+0.04);
+      try{v.o.stop(t+0.05);}catch(e){}
+    });
+  }
+  function playCue(kind,total,done){
+    var rem=total-done;
+    if(rem<=0) return;
+    try { speakCue(kind); } catch(err) {
+      audioStatus.textContent='English speech unavailable. Choose Tones only.';
+    }
+    if(audioMode.value==='voice') return;
+    var p=done/total;
+    if(kind==='in') note(220+220*p,440,0,rem,'sine',0.10);
+    else if(kind==='out') note(440-220*p,220,0,rem,'sine',0.10);
+    else if(kind==='hold'){
+      if(done===0){note(500,500,0,0.16,'sine',0.10); note(500,500,0.26,0.16,'sine',0.10);}
+    }else if(kind==='rest'){
+      if(done===0) note(220,220,0,0.25,'sine',0.10);
+    }else if(kind==='done'){
+      note(392,392,0,0.40,'sine',0.10);
+      note(523,523,0.3,0.40,'sine',0.10);
+      note(659,659,0.6,0.70,'sine',0.10);
+    }
+  }
+  function tone(kind){
+    if(!sound) return;
+    try{audioReady(); playCue(kind,1.3,0);}catch(e){}
   }
   function startSound(kind,total,done){
     stopSound();
     if(!sound) return;
-    try{
-      ac=ac||new (window.AudioContext||window.webkitAudioContext)();
-      if(ac.state==='suspended') ac.resume();
-      var t=ac.currentTime, rem=Math.max(0.3,total-done), p=done/total;
-      var g=ac.createGain(), o=[], vol=0.09;
-      g.connect(ac.destination);
-      var osc=function(type,f0,f1){
-        var x=ac.createOscillator(); x.type=type; x.connect(g);
-        x.frequency.setValueAtTime(f0+(f1-f0)*p,t);
-        if(f1!==f0) x.frequency.linearRampToValueAtTime(f1,t+rem);
-        x.start(t); x.stop(t+rem+0.1); o.push(x);
-      };
-      if(kind==='in'){ osc('sine',220,440); osc('sine',330,660); }
-      else if(kind==='hold'){ osc('sine',330,330); osc('triangle',332,332); vol=0.07; }
-      else if(kind==='out'){ osc('sine',440,220); osc('sine',660,330); }
-      else { osc('sine',165,165); vol=0.06; }
-      g.gain.setValueAtTime(0.0001,t);
-      g.gain.linearRampToValueAtTime(vol,t+0.2);
-      if(rem>0.8){ g.gain.setValueAtTime(vol,t+rem-0.4); g.gain.linearRampToValueAtTime(0.0001,t+rem); }
-      cur={o:o,g:g};
-    }catch(e){}
+    try{audioReady(); playCue(kind,total,done);}catch(e){}
   }
+  function cancelPreview(){
+    previewTimers.forEach(clearTimeout); previewTimers=[];
+    previewBtn.textContent='Preview sounds'; previewStatus.textContent='';
+    if(!started) label.textContent=finished?'COMPLETE ✓':'READY';
+    stopSound();
+  }
+  previewBtn.addEventListener('click',function(){
+    if(previewTimers.length){cancelPreview(); return;}
+    if(started&&!finished) return;
+    try{audioReady();}catch(e){previewStatus.textContent='Audio is unavailable in this browser.';return;}
+    audioStatus.textContent=''; stopSound(); previewBtn.textContent='Stop preview';
+    var demos=[['in','BREATHE IN ↑',4],['hold','HOLD —',3],
+      ['out','BREATHE OUT ↓',4],['rest','REST',3],['done','COMPLETE ✓',3]];
+    var delay=0;
+    demos.forEach(function(d){
+      previewTimers.push(setTimeout(function(){
+        stopSound(); previewStatus.textContent=d[1]; label.textContent=d[1]; playCue(d[0],d[2],0);
+      },delay));
+      delay+=(d[2]+0.25)*1000;
+    });
+    previewTimers.push(setTimeout(cancelPreview,delay));
+  });
   function cue(){
     startSound(PH[idx].k,PH[idx].s,0);
     try{ if(navigator.vibrate) navigator.vibrate(PH[idx].k==='in'?[60]:40); }catch(e){}
@@ -237,7 +310,7 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
     orb.style.transform='scale('+sc.toFixed(4)+')';
     orb.className='orb '+(ph.k==='hold'?'hold':(ph.k==='out'?'out':''));
     count.textContent=Math.max(1,Math.ceil(ph.s-elapsed/1000));
-    label.textContent=ph.n;
+    label.textContent=stageWords[ph.k];
     var left=Math.max(0,total()-Math.floor(((cyc-1)*PH.reduce(function(a,b){return a+b.s;},0))+PH.slice(0,idx).reduce(function(a,b){return a+b.s;},0)+elapsed/1000));
     sub.textContent='Round '+cyc+' of '+S.rounds+', '+fmt(left)+' left';
   }
@@ -254,8 +327,8 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   }
 
   function idleSub(){ return S.rounds+(S.rounds===1?' round':' rounds')+', '+fmt(total())+' total'; }
-  function setIdle(l,s){ orb.style.transform='scale('+LO+')'; orb.className='orb'; count.innerHTML='&nbsp;'; label.textContent=l; sub.textContent=s; }
-  function lock(on){ }
+  function setIdle(l,s){ orb.style.transform='scale('+LO+')'; orb.className='orb'; count.innerHTML='&nbsp;'; label.textContent=l==='Done'?'COMPLETE ✓':l.toUpperCase(); sub.textContent=s; }
+  function lock(on){ previewBtn.disabled=on; }
   function markPreset(){
     var cur=[S.in,S.hold,S.out,S.rest].join(','), bs=presetsEl.querySelectorAll('button');
     for(var i=0;i<bs.length;i++) bs[i].setAttribute('aria-pressed',bs[i].dataset.p===cur);
@@ -263,7 +336,7 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   function fillInputs(){ for(var k in S) document.getElementById(k).value=S[k]; markPreset(); }
 
   function reset(){
-    stopSound(); keepAwake(false); cancelAnimationFrame(raf); running=false; started=false; finished=false;
+    cancelPreview(); keepAwake(false); cancelAnimationFrame(raf); running=false; started=false; finished=false;
     idx=0; cyc=1; elapsed=0; go.textContent='Start'; resetBtn.hidden=true;
     setIdle('Ready',idleSub()); lock(false);
   }
@@ -278,7 +351,7 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   go.addEventListener('click',function(){
     if(running){ running=false; cancelAnimationFrame(raf); stopSound(); keepAwake(false); go.textContent='Resume'; return; }
     if(finished) reset();
-    if(!started){ PH=phases(); started=true; idx=0; cyc=1; elapsed=0; lock(true); resetBtn.hidden=false; cue(); }
+    if(!started){ cancelPreview(); PH=phases(); started=true; idx=0; cyc=1; elapsed=0; lock(true); resetBtn.hidden=false; cue(); }
     else startSound(PH[idx].k,PH[idx].s,elapsed/1000);
     running=true; keepAwake(true); go.textContent='Pause'; last=performance.now(); render();
     raf=requestAnimationFrame(tick);
@@ -297,11 +370,11 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   });
 
   soundBtn.addEventListener('click',function(){
-    sound=!sound; soundBtn.setAttribute('aria-pressed',sound);
+    cancelPreview(); sound=!sound; soundBtn.setAttribute('aria-pressed',sound);
     soundBtn.textContent=sound?'Sound on':'Sound off';
     if(!sound) stopSound();
     else if(running) startSound(PH[idx].k,PH[idx].s,elapsed/1000);
-    else tone('in');
+    else { try { audioReady(); } catch(err){} }
   });
 
   var PK='breathing-timer-patterns', HK='breathing-timer-history';
@@ -364,9 +437,13 @@ button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
   });
   drawPats(); drawHist();
 
-  if('serviceWorker' in navigator && location.protocol.indexOf('http')===0){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
   fillInputs(); reset();
 })();
+  if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
+    navigator.serviceWorker.register('./sw.js').catch(function(){
+      audioStatus.textContent='Offline setup failed. Reopen the app online to retry.';
+    });
+  }
 </script>
 </body>
 </html>
